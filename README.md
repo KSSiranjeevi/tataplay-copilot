@@ -30,6 +30,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 8. `python b1_class_balance.py` (Part B, class balance)
 9. `python b2_split_and_leakage.py` (Part B, modelling table, split, leakage experiment; uses `features.py`)
 10. `python b3_preprocessing.py` (Part B, preprocessing statistics)
+11. `python b4_baselines.py` (Part B, baseline, simple models, depth sweep)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -253,6 +254,39 @@ It is **fitted on the 1,440 training rows only** and then only applied to valida
 
 The two tenure means differ because the scaler only sees the 1,440 training subscribers, which are a random 60% sample of the 2,400,
 so its mean is slightly different from the mean over everybody; using the full-data mean would let validation and test rows influence the preprocessing.
+
+### B4. Baseline, simple models and overfitting (`b4_baselines.py`)
+
+All models are `Pipeline`s (preprocessing + model), fitted on the training rows and scored on the **validation** set. The test set is not used here.
+
+| Model (validation set) | Accuracy | Precision (churn) | Recall (churn) | F1 (churn) |
+|---|---|---|---|---|
+| Majority-class baseline (always "stays") | 0.785 | n/a | 0.000 | 0.000 |
+| Logistic regression (`max_iter=1000`) | 0.833 | 0.646 | 0.495 | 0.560 |
+
+| Model | Training accuracy | Validation F1 (churn) |
+|---|---|---|
+| Decision tree, no depth limit (`random_state=42`) | 1.000 | 0.459 |
+| Random forest, 100 trees (`random_state=42`) | 1.000 | 0.514 |
+
+**Decision-tree depth sweep**
+
+| max_depth | Training accuracy | Validation F1 (churn) |
+|---|---|---|
+| 1 | 0.815 | 0.434 |
+| 2 | 0.832 | 0.413 |
+| 3 | 0.839 | 0.408 |
+| 4 | 0.844 | 0.422 |
+| 5 | 0.863 | 0.529 |
+| **6** | 0.883 | **0.545** |
+| 7 | 0.908 | 0.488 |
+| 8 | 0.924 | 0.489 |
+| 9 | 0.944 | 0.468 |
+| 10 | 0.957 | 0.440 |
+
+Validation F1 is best at depth 6 (0.545) and then falls to 0.440 at depth 10, while training accuracy keeps rising from 0.815 to 0.957.
+The widening gap shows overfitting: deeper trees memorise the training subscribers, noise included, instead of learning patterns that carry over to new subscribers.
+A greedy tree overfits because it always takes the split that is best for the training rows right now and keeps splitting until the leaves are almost pure, so with no depth limit it ends up with one leaf per few subscribers (training accuracy 1.000).
 
 ## Part C
 
