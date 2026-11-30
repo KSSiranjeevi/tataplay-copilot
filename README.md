@@ -1,0 +1,189 @@
+# Tata Play Subscriber Retention & Support Copilot
+
+## Overview
+
+This repository is a four-part capstone project built on **synthetic, fictional** data (no real customer data is used).
+The data is made by `generate_data.py`; the language-model calls in Part D use the offline `mock_llm.py`.
+
+| Part | What it does | Status |
+|---|---|---|
+| A | Audit, clean, store (SQLite) and query the data | Done |
+| B | Predict which subscribers will cancel next month | To be completed |
+| C | Segment subscribers, predict spend, rank revenue at risk | To be completed |
+| D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
+
+Environment used: Windows 10, Python 3.12.7. Library versions are pinned in `requirements.txt`
+(pandas 3.1.1, numpy 2.4.6, scikit-learn 1.9.1, joblib 1.6.0, pydantic 2.14.4, langchain-core 1.8.4, chromadb 1.5.9).
+
+## Reproduce
+
+Run these commands from the repository root. (Windows PowerShell shown; on macOS/Linux activate with `source .venv/bin/activate`.)
+
+1. `python -m venv .venv`
+2. `.\.venv\Scripts\Activate.ps1`
+3. `pip install -r requirements.txt`
+4. `python generate_data.py` (last line must be `generated: subscribers=2415 recharges_raw=13055 tickets=150 policy_files=5`)
+5. `python audit_raw.py` (Part A audit)
+6. `python clean_data.py` (Part A cleaning, writes `data/clean/*.csv`)
+7. `python store_and_query.py` (Part A database and queries, writes `data/tataplay.db`)
+
+Commands for Parts B, C and D will be added here as those parts are finished.
+
+## Part A
+
+Part A makes the data trustworthy and stores it in a database that Parts B, C and D read.
+
+**No missing value was filled in Part A.** Blank cells stay blank (for example 104 ages, 114 payment modes and 516 next-cycle amounts).
+The reason: filling a blank with, say, the average age uses information from the whole table. If that happens before the
+train/test split, information from test rows leaks into training and the test score becomes too optimistic.
+Filling is therefore done later, inside the Part B pipeline, after the split.
+
+### A1. Set up and generate
+
+Virtual environment `.venv`, libraries installed, `requirements.txt` written with `pip freeze`, `.gitignore` lists `.env`, `.venv/` and `__pycache__/`.
+`generate_data.py` printed `generated: subscribers=2415 recharges_raw=13055 tickets=150 policy_files=5`.
+`generate_data.py` and `mock_llm.py` are committed unmodified.
+
+### A2. Audit of the raw tables (`audit_raw.py`)
+
+**subscribers.csv: shape (2415, 17)**
+
+| Column | Data type | Missing | Missing % |
+|---|---|---|---|
+| subscriber_id | str | 0 | 0.00 |
+| city | str | 0 | 0.00 |
+| plan_id | str | 0 | 0.00 |
+| tenure_months | int64 | 0 | 0.00 |
+| age | float64 | 99 | 4.10 |
+| payment_mode | str | 116 | 4.80 |
+| auto_renew | str | 0 | 0.00 |
+| add_on_count | int64 | 0 | 0.00 |
+| monthly_recharge_inr | int64 | 0 | 0.00 |
+| hours_watched_per_week | float64 | 0 | 0.00 |
+| hd_hours_per_week | float64 | 0 | 0.00 |
+| sports_hours_per_week | float64 | 0 | 0.00 |
+| channels_watched | int64 | 0 | 0.00 |
+| support_calls_90d | int64 | 0 | 0.00 |
+| closure_request_logged | str | 0 | 0.00 |
+| next_cycle_recharge_inr | float64 | 516 | 21.37 |
+| churned | int64 | 0 | 0.00 |
+
+**recharges.csv: shape (13055, 6)**
+
+| Column | Data type | Missing | Missing % |
+|---|---|---|---|
+| recharge_id | str | 0 | 0.00 |
+| subscriber_id | str | 0 | 0.00 |
+| recharge_date | str | 0 | 0.00 |
+| amount_inr | str | 0 | 0.00 |
+| status | str | 0 | 0.00 |
+| channel | str | 0 | 0.00 |
+
+**Key audit figures**
+
+| Table | Figure | Value |
+|---|---|---|
+| subscribers | rows | 2,415 |
+| subscribers | exact duplicate rows | 15 |
+| subscribers | distinct subscriber_id | 2,400 |
+| subscribers | blank age | 99 |
+| subscribers | age outside 10-100 | 6 |
+| subscribers | blank payment_mode | 116 |
+| subscribers | distinct raw city spellings | 22 |
+| subscribers | distinct raw auto_renew spellings | 6 |
+| subscribers | blank next_cycle_recharge_inr | 516 |
+| recharges | rows | 13,055 |
+| recharges | exact duplicate rows | 60 |
+| recharges | distinct recharge_id | 12,995 |
+| recharges | amount_inr values that are not plain numbers | 366 |
+| recharges | distinct raw status spellings | 6 |
+| recharges | rows whose subscriber_id is not in subscribers | 10 |
+
+### A3 and A4. Cleaning rules and how much each changed (`clean_data.py`)
+
+| Table | Rule | Changed |
+|---|---|---|
+| subscribers | Remove exact duplicate rows (2,415 to 2,400) | 15 rows |
+| subscribers | Standardise city: trim spaces, ignore case, map Bangalore to Bengaluru, Bombay to Mumbai, Madras to Chennai, Calcutta to Kolkata, New Delhi to Delhi, Hyd to Hyderabad | 892 values |
+| subscribers | Map auto_renew spellings to Yes / No | 695 values |
+| subscribers | Age outside 10-100 becomes missing | 6 values |
+| recharges | Remove exact duplicate rows | 60 rows |
+| recharges | Remove rows whose subscriber does not exist (12,985 rows remain) | 10 rows |
+| recharges | Lower-case status | applied to all rows |
+| recharges | Text amounts such as `INR 498` rebuilt as the subscriber's monthly_recharge_inr | 364 values |
+| recharges | recharge_date parsed as a date | all rows |
+| plans | Copied unchanged | 0 |
+
+**Results after cleaning**
+
+| Check | Result |
+|---|---|
+| Subscribers by city | Mumbai 524, Delhi 436, Chennai 391, Bengaluru 386, Hyderabad 262, Pune 245, Kolkata 156 |
+| auto_renew | No 1,355 / Yes 1,045 |
+| Missing values left | 104 age, 114 payment_mode |
+| Churned subscribers | 514 (21.42%) |
+| Recharge status | success 11,442 / failed 1,422 / pending 121 |
+| Total successful recharge amount | INR 6,457,573 |
+
+Output files: `data/clean/subscribers.csv`, `data/clean/recharges.csv`, `data/clean/plans.csv`.
+
+### A5. Database and queries (`store_and_query.py`, `sql/queries.sql`)
+
+The three clean tables are written to `data/tataplay.db` with `DataFrame.to_sql`. All queries use successful recharges only, except where the task says otherwise.
+
+**Q1. Revenue by plan** (Premium row confirmed with a pandas groupby)
+
+| plan_name | revenue_inr | avg_amount_inr | subscribers |
+|---|---|---|---|
+| Premium | 1,471,199 | 860.35 | 339 |
+| Standard | 1,323,622 | 492.60 | 559 |
+| Standard HD | 1,283,471 | 645.61 | 407 |
+| Premium Plus | 1,262,398 | 1,075.30 | 228 |
+| Basic | 782,554 | 326.61 | 493 |
+| Basic Lite | 334,329 | 224.83 | 298 |
+
+**Q2. Subscribers who never successfully recharged:** 76 subscribers, of whom 68 have tenure_months = 0.
+An INNER JOIN keeps only subscribers that have at least one matching successful recharge. These 76 have none, so an INNER JOIN would silently drop them and nobody would notice they exist.
+
+**Q3. Ranking within a city.** Subscribers with RANK() = 1 per city:
+
+| City | Bengaluru | Chennai | Delhi | Hyderabad | Kolkata | Mumbai | Pune |
+|---|---|---|---|---|---|---|---|
+| RANK() = 1 | 10 | 10 | 5 | 5 | 2 | 6 | 4 |
+
+ROW_NUMBER() = 1 is exactly one subscriber per city. Kolkata, first four rows:
+
+| subscriber_id | total_inr | RANK | DENSE_RANK | ROW_NUMBER |
+|---|---|---|---|---|
+| TP00074 | 6,876 | 1 | 1 | 1 |
+| TP00917 | 6,876 | 1 | 1 | 2 |
+| TP00143 | 6,582 | 3 | 2 | 3 |
+| TP01355 | 6,582 | 3 | 2 | 4 |
+
+For "the top spender per city" I would use ROW_NUMBER(), because it returns exactly one subscriber per city; RANK() and DENSE_RANK() give every tied subscriber rank 1, so the list would contain more than one "top spender" in cities with ties.
+
+**Q4. Running total for TP00010:** 5 rows, the running total ends at INR 2,490.
+
+| recharge_id | recharge_date | amount_inr | running_total_inr |
+|---|---|---|---|
+| R000053 | 2025-10-15 | 498 | 498 |
+| R000055 | 2025-12-15 | 498 | 996 |
+| R000056 | 2026-01-15 | 498 | 1,494 |
+| R000057 | 2026-02-15 | 498 | 1,992 |
+| R000058 | 2026-03-13 | 498 | 2,490 |
+
+## Part B
+
+To be completed.
+
+## Part C
+
+To be completed.
+
+## Part D
+
+To be completed.
+
+## Limitations and Next Steps
+
+To be completed.

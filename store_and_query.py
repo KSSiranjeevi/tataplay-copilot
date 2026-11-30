@@ -45,10 +45,11 @@ ok = pd.read_sql_query("SELECT r.amount_inr, s.plan_id FROM recharges r "
                        "WHERE r.status = 'success'", con)
 plans = pd.read_csv(os.path.join(CLEAN, "plans.csv"))
 ok = ok.merge(plans[["plan_id", "plan_name"]], on="plan_id")
-premium = ok[ok["plan_name"] == "Premium"]["amount_inr"]          # pandas groupby-style cross-check
+by_plan = ok.groupby("plan_name")["amount_inr"].agg(["sum", "mean"])     # pandas groupby cross-check
 sql_row = q1[q1["plan_name"] == "Premium"].iloc[0]
-check("Premium revenue: SQL vs pandas", (int(sql_row["revenue_inr"]), float(round(sql_row["avg_amount_inr"], 2))),
-      (int(premium.sum()), float(round(premium.mean(), 2))))
+check("Premium revenue and average: SQL vs pandas groupby",
+      (int(sql_row["revenue_inr"]), float(round(sql_row["avg_amount_inr"], 2))),
+      (int(by_plan.loc["Premium", "sum"]), float(round(by_plan.loc["Premium", "mean"], 2))))
 check("Premium row", (int(sql_row["revenue_inr"]), float(sql_row["avg_amount_inr"]), int(sql_row["subscribers"])),
       (1471199, 860.35, 339))
 check("number of plans", len(q1), 6)
