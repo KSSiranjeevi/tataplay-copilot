@@ -8,7 +8,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 | Part | What it does | Status |
 |---|---|---|
 | A | Audit, clean, store (SQLite) and query the data | Done |
-| B | Predict which subscribers will cancel next month | To be completed |
+| B | Predict which subscribers will cancel next month | In progress |
 | C | Segment subscribers, predict spend, rank revenue at risk | To be completed |
 | D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
 
@@ -27,7 +27,9 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 6. `python clean_data.py` (Part A cleaning, writes `data/clean/*.csv`)
 7. `python store_and_query.py` (Part A database and queries, writes `data/tataplay.db`)
 
-Commands for Parts B, C and D will be added here as those parts are finished.
+8. `python b1_class_balance.py` (Part B, class balance)
+
+Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
 ## Part A
 
@@ -109,9 +111,9 @@ Virtual environment `.venv`, libraries installed, `requirements.txt` written wit
 | subscribers | Age outside 10-100 becomes missing | 6 values |
 | recharges | Remove exact duplicate rows | 60 rows |
 | recharges | Remove rows whose subscriber does not exist (12,985 rows remain) | 10 rows |
-| recharges | Lower-case status | applied to all rows |
+| recharges | Lower-case status (`Success`, `SUCCESS`, `FAILED` become `success`, `failed`) | 5,099 values |
 | recharges | Text amounts such as `INR 498` rebuilt as the subscriber's monthly_recharge_inr | 364 values |
-| recharges | recharge_date parsed as a date | all rows |
+| recharges | recharge_date parsed as a date | 12,985 values converted from text to date (no date was invalid) |
 | plans | Copied unchanged | 0 |
 
 **Results after cleaning**
@@ -174,7 +176,28 @@ For "the top spender per city" I would use ROW_NUMBER(), because it returns exac
 
 ## Part B
 
-To be completed.
+Part B predicts which subscribers will cancel in April 2026, so the retention desk can act before they do.
+It reads `data/clean/subscribers.csv` and `data/clean/recharges.csv` from Part A.
+
+### B1. Frame the problem
+
+| Framing question | Answer |
+|---|---|
+| What decision does the prediction drive? | Which active subscribers get a retention offer before the April 2026 cycle, and which are left alone. |
+| Who acts, and what do they do differently? | The retention desk contacts the flagged subscribers with a retention deal. Without the prediction they would have to contact everyone or no one. |
+| What is the exact target column? | `churned` in `data/clean/subscribers.csv` (1 = cancelled in April 2026, 0 = stayed). |
+| Is the target a number, a category or absent? | A **category** with two classes (stays / churns), so this is a supervised classification problem. The target exists in the data, so it is not an unsupervised problem. |
+| What does a wrong prediction cost? | **Missing a subscriber who then leaves costs INR 1,200** (lost revenue). **Offering a deal to a subscriber who would have stayed costs INR 300.** In the cost formula used later, cost = 1,200 x missed churners + 300 x needless offers. |
+
+**Class balance** (`python b1_class_balance.py`):
+
+| Class | Subscribers | Share |
+|---|---|---|
+| Stayed (0) | 1,886 | 78.58% |
+| Churned (1) | 514 | 21.42% |
+| Total | 2,400 | 100% |
+
+Only about one in five subscribers churns, so a model that always says "stays" would already be about 78.6% accurate while catching no churner at all. Accuracy alone is therefore a poor yardstick here, and later tasks use the churn-class F1 and the INR cost.
 
 ## Part C
 
