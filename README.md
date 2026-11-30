@@ -29,6 +29,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 
 8. `python b1_class_balance.py` (Part B, class balance)
 9. `python b2_split_and_leakage.py` (Part B, modelling table, split, leakage experiment; uses `features.py`)
+10. `python b3_preprocessing.py` (Part B, preprocessing statistics)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -234,6 +235,24 @@ Experiment: the same random forest (`n_estimators=100, random_state=42`) with an
 The leaky score is not a model I could ship: those two columns are written while or after the subscriber leaves, so in March, when the
 prediction must be made, they do not exist and the model could not even be run. The honest ability to predict churn is the second row
 (F1 about 0.51), and the high score only shows that the model was shown the answer.
+
+### B3. Preprocessing without leakage (`b3_preprocessing.py`)
+
+One `ColumnTransformer` (built by `make_preprocessor` in `features.py`):
+numeric columns get `SimpleImputer(strategy="median")` then `StandardScaler`;
+categorical columns get `SimpleImputer(strategy="most_frequent")` then `OneHotEncoder(handle_unknown="ignore")`.
+It is **fitted on the 1,440 training rows only** and then only applied to validation and test rows; every later model is a `Pipeline` that contains it.
+
+| What was learned / checked | Value |
+|---|---|
+| Output columns (12 numeric + 19 one-hot: city 7, plan_id 6, payment_mode 4, auto_renew 2) | 31 |
+| Median age learned by the imputer | 38.0 |
+| Mean `tenure_months` learned by the scaler (training rows) | 22.65 |
+| Mean `tenure_months` of the full data (2,400 rows) | 22.46 |
+| Missing values left after the transform (train / validation / test) | 0 / 0 / 0 |
+
+The two tenure means differ because the scaler only sees the 1,440 training subscribers, which are a random 60% sample of the 2,400,
+so its mean is slightly different from the mean over everybody; using the full-data mean would let validation and test rows influence the preprocessing.
 
 ## Part C
 
