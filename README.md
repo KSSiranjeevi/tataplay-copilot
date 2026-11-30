@@ -28,6 +28,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 7. `python store_and_query.py` (Part A database and queries, writes `data/tataplay.db`)
 
 8. `python b1_class_balance.py` (Part B, class balance)
+9. `python b2_split_and_leakage.py` (Part B, modelling table, split, leakage experiment; uses `features.py`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -198,6 +199,41 @@ It reads `data/clean/subscribers.csv` and `data/clean/recharges.csv` from Part A
 | Total | 2,400 | 100% |
 
 Only about one in five subscribers churns, so a model that always says "stays" would already be about 78.6% accurate while catching no churner at all. Accuracy alone is therefore a poor yardstick here, and later tasks use the churn-class F1 and the INR cost.
+
+### B2. Modelling table, split and leakage (`features.py`, `b2_split_and_leakage.py`)
+
+**Modelling table.** `features.py` joins three recharge features to each subscriber, computed from the clean recharges as of 2026-03-31
+(window: the last 6 months): `n_success_6m` (successful recharges), `n_failed_6m` (failed recharges) and `recency_days`
+(days from 2026-03-31 to the last successful recharge). Subscribers without recharge rows get 0 for both counts;
+`recency_days` stays missing when there is no successful recharge (**76 subscribers**).
+
+| Feature type | Count | Columns |
+|---|---|---|
+| Numeric | 12 | tenure_months, age, add_on_count, monthly_recharge_inr, hours_watched_per_week, hd_hours_per_week, sports_hours_per_week, channels_watched, support_calls_90d, n_success_6m, n_failed_6m, recency_days |
+| Categorical | 4 | city, plan_id, payment_mode, auto_renew |
+
+**Three-way split** (`train_test_split`: first 20% test with `stratify=y, random_state=42`, then the rest split 75/25 with the same settings):
+
+| Set | Rows | Churners | Purpose |
+|---|---|---|---|
+| Train | 1,440 | 308 | Fit the preprocessing and the models. |
+| Validation | 480 | 103 | Compare models, tune settings and choose the alert threshold. |
+| Test | 480 | 103 | One honest final score; it may be used only once, after the model and the threshold are chosen. |
+
+**Leakage.** Using the data dictionary's "Known when" column, two columns do not exist at prediction time and are **not used as features in any model**:
+`closure_request_logged` (recorded while the subscriber is leaving, in the label window) and
+`next_cycle_recharge_inr` (known only after the next cycle completes; blank if the subscriber left).
+Experiment: the same random forest (`n_estimators=100, random_state=42`) with and without these two columns, scored on the validation set
+(`next_cycle_recharge_inr` left with its blanks missing and handled by the pipeline's median imputer).
+
+| Features | Accuracy | Churn-class F1 |
+|---|---|---|
+| With the two leaky columns | 0.983 | 0.961 |
+| Without them (the real model) | 0.823 | 0.514 |
+
+The leaky score is not a model I could ship: those two columns are written while or after the subscriber leaves, so in March, when the
+prediction must be made, they do not exist and the model could not even be run. The honest ability to predict churn is the second row
+(F1 about 0.51), and the high score only shows that the model was shown the answer.
 
 ## Part C
 
