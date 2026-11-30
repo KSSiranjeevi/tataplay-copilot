@@ -1,9 +1,10 @@
 """clean_data.py -- Part A: clean the raw tables.
 Run from the project folder:  python clean_data.py
-Step A3 (this version): clean subscribers. Step A4 will add recharges.
+Step A3: clean subscribers.  Step A4: clean recharges and save all three tables.
 Rule from the brief: do NOT fill missing values here. Blank stays blank."""
 
 import os
+import shutil
 import pandas as pd
 
 RAW = os.path.join("data", "raw")
@@ -61,12 +62,47 @@ def clean_subscribers(raw):
     return df.reset_index(drop=True), log
 
 
+def clean_recharges(raw, subs_clean):
+    """Return (clean_table, change_log) for the recharges table.
+    subs_clean is the ALREADY CLEANED subscribers table (needed to rebuild amounts)."""
+    log = {}
+    df = raw.copy()
+
+    # Rule 1: remove exact duplicate rows.
+    before = len(df)
+    df = df.drop_duplicates()
+    log["duplicate rows removed"] = before - len(df)
+
+    # Rule 2: remove rows whose subscriber does not exist in subscribers.
+    known = df["subscriber_id"].isin(subs_clean["subscriber_id"])
+    log["rows with unknown subscriber removed"] = int((~known).sum())
+    df = df[known].copy()
+
+    # Rule 3: status in lower case.
+    df["status"] = df["status"].str.strip().str.lower()
+
+    # Rule 4: amount_inr to numbers. Text such as "INR 498" cannot be converted,
+    # so we rebuild it as that subscriber's monthly_recharge_inr.
+    amount = pd.to_numeric(df["amount_inr"], errors="coerce")
+    bad = amount.isna()
+    log["amounts rebuilt from monthly_recharge_inr"] = int(bad.sum())
+    monthly = subs_clean.set_index("subscriber_id")["monthly_recharge_inr"]
+    amount[bad] = df.loc[bad, "subscriber_id"].map(monthly)
+    df["amount_inr"] = amount.astype(int)
+
+    # Rule 5: recharge_date becomes a real date (errors="raise" stops on a bad date).
+    df["recharge_date"] = pd.to_datetime(df["recharge_date"], format="%Y-%m-%d", errors="raise")
+
+    return df.reset_index(drop=True), log
+
+
 def check(label, actual, expected):
     """Print PASS or FAIL when comparing with the brief's reference number."""
     print(f"  [{'PASS' if actual == expected else 'FAIL'}] {label}: {actual} (expected {expected})")
 
 
 if __name__ == "__main__":
+    # ---------------- A3: subscribers ----------------
     subs_raw = pd.read_csv(os.path.join(RAW, "subscribers.csv"))
     subs, log = clean_subscribers(subs_raw)
 
@@ -88,5 +124,26 @@ if __name__ == "__main__":
     check("churned subscribers", int(subs["churned"].sum()), 514)
     check("churn percent", round(subs["churned"].mean() * 100, 2), 21.42)
 
+    # ---------------- A4: recharges ----------------
+    rech_raw = pd.read_csv(os.path.join(RAW, "recharges.csv"))
+    rech, log = clean_recharges(rech_raw, subs)
+
+    print("\nA4 -- changes made to recharges:")
+    for rule, count in log.items():
+        print(f"  {rule}: {count}")
+
+    print("\nA4 -- checks against the brief's reference numbers:")
+    check("rows", len(rech), 12985)
+    check("amounts rebuilt", log["amounts rebuilt from monthly_recharge_inr"], 364)
+    check("status counts", rech["status"].value_counts().to_dict(),
+          {"success": 11442, "failed": 1422, "pending": 121})
+    total_ok = int(rech.loc[rech["status"] == "success", "amount_inr"].sum())
+    check("total successful amount (INR)", total_ok, 6457573)
+    check("recharge_date type is a date", str(rech["recharge_date"].dtype).startswith("datetime64"), True)
+    check("missing amounts", int(rech["amount_inr"].isna().sum()), 0)
+
+    # ---------------- Save the three clean tables ----------------
     subs.to_csv(os.path.join(CLEAN, "subscribers.csv"), index=False)
-    print("\nSaved data/clean/subscribers.csv")
+    rech.to_csv(os.path.join(CLEAN, "recharges.csv"), index=False)
+    shutil.copyfile(os.path.join(RAW, "plans.csv"), os.path.join(CLEAN, "plans.csv"))  # plans: unchanged
+    print("\nSaved data/clean/subscribers.csv, recharges.csv and plans.csv")
