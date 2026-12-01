@@ -31,6 +31,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 9. `python b2_split_and_leakage.py` (Part B, modelling table, split, leakage experiment; uses `features.py`)
 10. `python b3_preprocessing.py` (Part B, preprocessing statistics)
 11. `python b4_baselines.py` (Part B, baseline, simple models, depth sweep)
+12. `python b5_tuning.py` (Part B, cross-validated tuning; takes a few minutes; uses `tuning.py`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -287,6 +288,27 @@ All models are `Pipeline`s (preprocessing + model), fitted on the training rows 
 Validation F1 is best at depth 6 (0.545) and then falls to 0.440 at depth 10, while training accuracy keeps rising from 0.815 to 0.957.
 The widening gap shows overfitting: deeper trees memorise the training subscribers, noise included, instead of learning patterns that carry over to new subscribers.
 A greedy tree overfits because it always takes the split that is best for the training rows right now and keeps splitting until the leaves are almost pure, so with no depth limit it ends up with one leaf per few subscribers (training accuracy 1.000).
+
+### B5. Tuning with cross-validation (`tuning.py`, `b5_tuning.py`)
+
+Both searches use `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)` and `GridSearchCV(..., scoring="f1")` on the **1,440 training rows only**.
+(The validation and test rows are not used.) Each model is a `Pipeline` with the preprocessor inside, so the preprocessing is re-fitted inside every fold.
+
+| | Logistic regression | Random forest (`random_state=42`) |
+|---|---|---|
+| Grid | C in {0.01, 0.1, 1, 10, 100} | n_estimators in {50, 100, 150} x max_depth in {3, 4, 5, 6, 8} x max_features in {3, 4, 5} |
+| Combinations | 5 | **45** |
+| Model fits (combinations x 5 folds) | 25 | **225** |
+| Best parameters | C = 100 | max_depth = 8, max_features = 5, n_estimators = 100 |
+| Best mean CV F1 | 0.507 | 0.439 |
+| Standard deviation of F1 across folds | 0.035 | 0.061 |
+
+For logistic regression the mean CV F1 is 0.415 for C = 0.01, 0.500 for C = 0.1, 0.503 for C = 1, 0.505 for C = 10 and 0.507 for C = 100,
+so every C of 0.1 or more is within 0.01 of the best; the best value sits at the edge of the grid, so the choice of C matters little above 0.1.
+
+**Which model is more consistent?** Logistic regression (standard deviation 0.035, against 0.061 for the forest).
+This matters because a small spread means the score hardly depends on which subscribers happened to land in which fold,
+so the cross-validated number is a more trustworthy estimate of how the model will behave on subscribers it has not seen.
 
 ## Part C
 
