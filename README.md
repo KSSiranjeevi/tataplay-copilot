@@ -9,7 +9,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 |---|---|---|
 | A | Audit, clean, store (SQLite) and query the data | Done |
 | B | Predict which subscribers will cancel next month | Done |
-| C | Segment subscribers, predict spend, rank revenue at risk | In progress |
+| C | Segment subscribers, predict spend, rank revenue at risk | Done |
 | D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
 
 Environment used: Windows 10, Python 3.12.7. Library versions are pinned in `requirements.txt`
@@ -37,6 +37,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 15. `python c1_kmeans.py` (Part C, K-means for K = 2 to 8)
 16. `python c2_segments.py` (Part C, segment profile, new-subscriber assignment, writes `outputs/segments.csv`)
 17. `python c3_regression.py` (Part C, collinearity, Ridge and Lasso, stability experiment)
+18. `python c4_revenue_at_risk.py` (Part C, revenue at risk, writes `outputs/retention_priority.csv`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -519,6 +520,37 @@ Ridge is clearly more stable. When features are strongly correlated, the model c
 so the coefficient of one of them swings from subsample to subsample (here between -7.74 and -1.71 for linear regression, and it even changes sign compared with Ridge).
 Therefore an individual coefficient of a correlated feature should not be trusted as "the effect of that feature"; the predictions are reliable, the individual coefficients are not,
 and if coefficients must be interpreted, regularise (Ridge or Lasso) or remove redundant features first.
+
+### C4. Revenue at risk (`c4_revenue_at_risk.py`)
+
+For all 480 Part B **test** subscribers (including those who left), the next-cycle recharge is predicted with the best Ridge pipeline of C3 (alpha = 0.01), and
+`revenue_at_risk_inr = churn_probability x predicted_next_recharge_inr`, where `churn_probability` comes from `outputs/test_scores.csv` (the selected random forest).
+The 15 subscribers with the highest revenue at risk are written to `outputs/retention_priority.csv`
+(columns `subscriber_id`, `churn_probability`, `predicted_next_recharge_inr`, `revenue_at_risk_inr`, `segment_name`, `churned`).
+
+| Rank | subscriber_id | churn_probability | predicted_next_recharge_inr | revenue_at_risk_inr | segment_name | churned |
+|---|---|---|---|---|---|---|
+| 1 | TP00798 | 0.82 | 973.55 | 796.00 | Premium Heavy Viewers | 1 |
+| 2 | TP02346 | 0.73 | 1,012.06 | 735.79 | Premium Heavy Viewers | 1 |
+| 3 | TP02228 | 0.58 | 1,194.10 | 695.89 | Premium Heavy Viewers | 1 |
+| 4 | TP00923 | 0.53 | 1,298.76 | 690.81 | Premium Heavy Viewers | 1 |
+| 5 | TP00986 | 0.70 | 908.66 | 640.20 | At-Risk Newcomers | 1 |
+| 6 | TP00453 | 0.58 | 1,037.07 | 597.15 | At-Risk Newcomers | 1 |
+| 7 | TP00061 | 0.69 | 866.39 | 596.67 | At-Risk Newcomers | 1 |
+| 8 | TP01620 | 0.65 | 893.39 | 583.63 | At-Risk Newcomers | 1 |
+| 9 | TP00188 | 0.66 | 784.09 | 515.33 | Loyal Engaged Regulars | 1 |
+| 10 | TP02317 | 0.44 | 1,116.04 | 494.27 | Premium Heavy Viewers | 1 |
+| 11 | TP01548 | 0.37 | 1,320.75 | 483.71 | Premium Heavy Viewers | 0 |
+| 12 | TP01015 | 0.40 | 1,195.13 | 480.60 | Premium Heavy Viewers | 0 |
+| 13 | TP00834 | 0.65 | 726.82 | 473.37 | At-Risk Newcomers | 1 |
+| 14 | TP00447 | 0.44 | 1,059.25 | 469.76 | At-Risk Newcomers | 0 |
+| 15 | TP02113 | 0.75 | 621.59 | 463.35 | Loyal Engaged Regulars | 1 |
+
+The 15 together carry **INR 8,717** of revenue at risk, and **12 of the 15 actually churned** (the base rate in the test set is 21%; the requirement is at least 9).
+
+This list is built from test-set subscribers whose outcome is already known, so it illustrates the method and is not a forward-looking evaluation.
+One more caveat: the Ridge spend model was fitted on churn-free subscribers from the whole data set (its own 80/20 split from C3, not Part B's split),
+so some Part B test subscribers' own next-cycle recharge values were seen by the spend model; this affects only the predicted recharge, not the churn probability.
 
 ## Part D
 
