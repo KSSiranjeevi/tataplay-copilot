@@ -9,7 +9,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 |---|---|---|
 | A | Audit, clean, store (SQLite) and query the data | Done |
 | B | Predict which subscribers will cancel next month | Done |
-| C | Segment subscribers, predict spend, rank revenue at risk | To be completed |
+| C | Segment subscribers, predict spend, rank revenue at risk | In progress |
 | D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
 
 Environment used: Windows 10, Python 3.12.7. Library versions are pinned in `requirements.txt`
@@ -34,6 +34,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 12. `python b5_tuning.py` (Part B, cross-validated tuning; takes a few minutes; uses `tuning.py`)
 13. `python b6_threshold.py` (Part B, cost-based threshold, first and only use of the test set)
 14. `python b7_explain_persist.py` (Part B, explanations, writes `outputs/churn_model.joblib` and `outputs/test_scores.csv`)
+15. `python c1_kmeans.py` (Part C, K-means for K = 2 to 8)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -396,7 +397,34 @@ The two leakage columns (`closure_request_logged`, `next_cycle_recharge_inr`) ar
 
 ## Part C
 
-To be completed.
+Part C reads `data/clean/subscribers.csv` (Part A) and `outputs/test_scores.csv` (Part B).
+
+### C1. K-means clustering (`c1_kmeans.py`)
+
+Columns used: `tenure_months`, `hours_watched_per_week`, `monthly_recharge_inr`, for all 2,400 clean subscribers, standardised with `StandardScaler`
+(so no column dominates because its numbers are bigger). `KMeans(n_clusters=K, n_init=10, random_state=42)` for K = 2 to 8.
+The churn label is not used to build the segments.
+
+| K | Inertia | Fall from K-1 | Silhouette |
+|---|---|---|---|
+| 2 | 3,728.2 | - | 0.420 |
+| 3 | 2,813.0 | 915.3 | 0.346 |
+| 4 | 2,193.9 | 619.0 | 0.340 |
+| 5 | 1,781.1 | 412.8 | 0.343 |
+| 6 | 1,502.5 | 278.6 | 0.344 |
+| 7 | 1,292.8 | 209.6 | 0.364 |
+| 8 | 1,191.4 | 101.4 | 0.336 |
+
+**Reading the elbow.** Inertia falls steeply up to K = 4 and the falls then get smaller (619, 413, 279, 210, 101), so the bend is gradual and sits around K = 4 to 5.
+The silhouette scores for K = 3, 4 and 5 (0.346, 0.340, 0.343) are practically equal, so silhouette cannot separate them.
+
+**Chosen K = 4** (from {3, 4, 5}): K = 4 sits at the bend of the inertia curve, its silhouette is as good as that of K = 3 and K = 5,
+and four segments are enough to name a Premium group and an At-Risk group plus two more groups that the retention desk can treat differently, without splitting subscribers into groups too small to act on.
+
+**Why neither fact alone picks K.** K = 8 always has lower inertia than K = 2 because inertia is the total squared distance from each subscriber to its nearest centre:
+every extra centre can only bring points closer (with one centre per subscriber it would be zero), so inertia falls with every K and its minimum says nothing about the right K.
+K = 2 has the best silhouette here most likely because the subscribers form one broad cloud with no clear gaps, so every further split cuts through a dense region and lowers the score;
+but two segments are too coarse to guide different actions, so the best silhouette does not pick K either, and the choice needs the elbow, the silhouette and business interpretability together.
 
 ## Part D
 
