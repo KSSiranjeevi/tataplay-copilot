@@ -36,6 +36,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 14. `python b7_explain_persist.py` (Part B, explanations, writes `outputs/churn_model.joblib` and `outputs/test_scores.csv`)
 15. `python c1_kmeans.py` (Part C, K-means for K = 2 to 8)
 16. `python c2_segments.py` (Part C, segment profile, new-subscriber assignment, writes `outputs/segments.csv`)
+17. `python c3_regression.py` (Part C, collinearity, Ridge and Lasso, stability experiment)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -459,6 +460,65 @@ of the other two, the one with more weekly viewing hours is "Loyal Engaged Regul
 This makes sense: a subscriber with only 4 months of tenure looks like the newcomers who churn most.
 
 `outputs/segments.csv` has 2,400 rows with the columns `subscriber_id`, `segment_id`, `segment_name`.
+
+### C3. Collinearity, and a spend model with Ridge and Lasso (`c3_regression.py`)
+
+**(a) Collinearity.** Correlation matrix of the four viewing columns (all 2,400 subscribers):
+
+| | hours_watched_per_week | hd_hours_per_week | sports_hours_per_week | channels_watched |
+|---|---|---|---|---|
+| hours_watched_per_week | 1.000 | 0.979 | 0.947 | 0.938 |
+| hd_hours_per_week | 0.979 | 1.000 | 0.927 | 0.921 |
+| sports_hours_per_week | 0.947 | 0.927 | 1.000 | 0.891 |
+| channels_watched | 0.938 | 0.921 | 0.891 | 1.000 |
+
+Pairs with absolute correlation above 0.9: hours-HD 0.979, hours-sports 0.947, hours-channels 0.938, HD-sports 0.927, HD-channels 0.921.
+(sports-channels, 0.891, is below the line.)
+
+**(b) Spend model.** Only subscribers with `churned = 0` (1,886 rows, none with a missing target) are used to predict `next_cycle_recharge_inr` from the seven features
+monthly_recharge_inr, tenure_months, hours_watched_per_week, hd_hours_per_week, sports_hours_per_week, channels_watched and support_calls_90d.
+`train_test_split(test_size=0.2, random_state=42)` gives 1,508 training and 378 test rows. Each model is a `Pipeline` of `StandardScaler` then the model;
+alpha for Ridge and for `Lasso(max_iter=10000)` was chosen with `GridSearchCV(cv=5, scoring="r2")` over {0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30, 100} on the training rows.
+
+| Model | Best alpha | Cross-validated R2 | Test R2 | Test MAE (INR) | Test RMSE (INR) |
+|---|---|---|---|---|---|
+| Linear regression | - | 0.994 | 0.993 | 20.16 | 24.70 |
+| Ridge | 0.01 | 0.994 | 0.993 | 20.16 | 24.70 |
+| Lasso | 0.1 | 0.994 | 0.993 | 20.11 | 24.65 |
+
+The three models predict equally well, because next-cycle recharge is almost entirely determined by the current monthly recharge.
+
+**(c) What Lasso removes.** The coefficients that are exactly zero in the Lasso model are **tenure_months, hours_watched_per_week and channels_watched**
+(for hours_watched_per_week a printed `-0.000` is a negative zero, i.e. exactly zero).
+Lasso adds a penalty equal to the sum of the absolute coefficient sizes, so it keeps a feature only if it brings information that the other features do not already bring.
+`hours_watched_per_week` and `channels_watched` are almost copies of `hd_hours_per_week` and `sports_hours_per_week` (correlations 0.979, 0.947, 0.938, 0.921),
+so once those two are in the model they add nothing, and setting their coefficients to zero costs almost no accuracy but lowers the penalty
+(`tenure_months` carries no signal beyond `monthly_recharge_inr`: its coefficient is only 0.008 even without a penalty).
+
+| Feature (standardised) | Linear regression | Ridge | Lasso |
+|---|---|---|---|
+| monthly_recharge_inr | 269.90 | 269.90 | 269.60 |
+| tenure_months | 0.01 | 0.01 | 0 |
+| hours_watched_per_week | -5.19 | -5.18 | 0 |
+| hd_hours_per_week | 33.83 | 33.83 | 30.98 |
+| sports_hours_per_week | 25.16 | 25.16 | 23.87 |
+| channels_watched | 0.98 | 0.98 | 0 |
+| support_calls_90d | -1.03 | -1.03 | -0.93 |
+
+**(d) Stability experiment.** Five random 80% subsamples of the training rows (`X_train.sample(frac=0.8, random_state=k)`, k = 0 to 4);
+`StandardScaler` + `LinearRegression` and `StandardScaler` + `Ridge(alpha=30)` were refitted on each, and the coefficient of `hours_watched_per_week` (on standardised data) was recorded:
+
+| k | 0 | 1 | 2 | 3 | 4 | Standard deviation (np.std, ddof=0) |
+|---|---|---|---|---|---|---|
+| Linear regression | -5.73 | -1.71 | -4.84 | -7.74 | -4.73 | **1.95** |
+| Ridge (alpha = 30) | 13.26 | 15.55 | 13.58 | 13.02 | 13.79 | **0.90** |
+
+**Standard-deviation convention: the population standard deviation (`np.std`, `ddof=0`) is used.**
+With the sample standard deviation (`ddof=1`) the values would be 2.17 (linear) and 1.00 (Ridge).
+Ridge is clearly more stable. When features are strongly correlated, the model can move weight between near-duplicate features without changing its predictions much,
+so the coefficient of one of them swings from subsample to subsample (here between -7.74 and -1.71 for linear regression, and it even changes sign compared with Ridge).
+Therefore an individual coefficient of a correlated feature should not be trusted as "the effect of that feature"; the predictions are reliable, the individual coefficients are not,
+and if coefficients must be interpreted, regularise (Ridge or Lasso) or remove redundant features first.
 
 ## Part D
 
