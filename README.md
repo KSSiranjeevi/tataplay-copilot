@@ -32,6 +32,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 10. `python b3_preprocessing.py` (Part B, preprocessing statistics)
 11. `python b4_baselines.py` (Part B, baseline, simple models, depth sweep)
 12. `python b5_tuning.py` (Part B, cross-validated tuning; takes a few minutes; uses `tuning.py`)
+13. `python b6_threshold.py` (Part B, cost-based threshold, first and only use of the test set)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -309,6 +310,52 @@ so every C of 0.1 or more is within 0.01 of the best; the best value sits at the
 **Which model is more consistent?** Logistic regression (standard deviation 0.035, against 0.061 for the forest).
 This matters because a small spread means the score hardly depends on which subscribers happened to land in which fold,
 so the cross-validated number is a more trustworthy estimate of how the model will behave on subscribers it has not seen.
+
+### B6. Alert threshold by cost, then one test evaluation (`b6_threshold.py`)
+
+The cost of an alert policy is **INR 1,200 x missed churners + INR 300 x needless offers**.
+For each tuned model (the best estimators from B5), the churn probabilities come from `predict_proba` on the **validation** set;
+a subscriber is flagged when the probability is at least the threshold. Every threshold from 0.10 to 0.90 in steps of 0.05 was tried
+(if two thresholds tie, the lower one is taken):
+
+| Threshold | Logistic regression (validation cost, INR) | Random forest (validation cost, INR) |
+|---|---|---|
+| 0.10 | 65,400 | 76,800 |
+| 0.15 | 61,200 | 63,600 |
+| 0.20 | **56,400** | 55,800 |
+| 0.25 | 60,600 | 54,300 |
+| 0.30 | 61,500 | **53,100** |
+| 0.35 | 62,400 | 58,800 |
+| 0.40 | 63,900 | 58,200 |
+| 0.45 | 66,600 | 66,000 |
+| 0.50 | 72,300 | 75,600 |
+| 0.55 | 75,300 | 89,700 |
+| 0.60 | 79,500 | 100,500 |
+| 0.65 | 80,400 | 107,100 |
+| 0.70 | 85,800 | 109,200 |
+| 0.75 | 88,500 | 118,800 |
+| 0.80 | 91,800 | 122,400 |
+| 0.85 | 98,400 | 122,400 |
+| 0.90 | 109,200 | 123,600 |
+
+Cheapest validation thresholds (chosen on **my own** validation curve): logistic regression **0.20** (INR 56,400), random forest **0.30** (INR 53,100).
+The curve is fairly flat near the bottom, so the cheapest threshold can shift by a notch on another library build.
+
+**Test set, used once, after both thresholds and the model choice were fixed** (480 subscribers, 103 churners):
+
+| Policy / model | TN | FP | FN | TP | Precision | Recall | F1 | Cost (INR) | % of no-action |
+|---|---|---|---|---|---|---|---|---|---|
+| No action (reference) | 377 | 0 | 103 | 0 | n/a | 0 | 0 | 123,600 | 100% |
+| Offer everybody (reference) | 0 | 377 | 0 | 103 | 0.215 | 1.000 | 0.353 | 113,100 | 91% |
+| Logistic regression (threshold 0.20) | 275 | 102 | 17 | 86 | 0.457 | 0.835 | 0.591 | 51,000 | 41% |
+| **Random forest (threshold 0.30), selected** | 310 | 67 | 29 | 74 | 0.525 | 0.718 | 0.607 | 54,900 | 44% |
+
+**Choice of model (made on the validation cost, not on the test result).** I selected the random forest because it has the lower validation cost
+(INR 53,100 against INR 56,400 for logistic regression). On the test set logistic regression happened to be a little cheaper (INR 51,000 against 54,900),
+but that gap is small next to the noise visible in the nearly flat validation cost curves, and switching models after looking at the test result would turn the test set into a selection tool.
+Logistic regression is easier to explain to the retention desk, because every feature has one signed coefficient, whereas the forest can only be described through feature importances;
+however, the forest sends fewer needless offers (67 against 102, precision 0.525 against 0.457), which is where the retention budget is spent, so I accept the extra complexity and explain it with importances in B7.
+On the test set the selected forest costs 44% of the no-action cost (limit 60%, INR 74,160), with recall 0.718 (minimum 0.55) and F1 0.607 (minimum 0.50), so all three bars are cleared with headroom.
 
 ## Part C
 
