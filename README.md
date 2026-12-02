@@ -35,6 +35,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 13. `python b6_threshold.py` (Part B, cost-based threshold, first and only use of the test set)
 14. `python b7_explain_persist.py` (Part B, explanations, writes `outputs/churn_model.joblib` and `outputs/test_scores.csv`)
 15. `python c1_kmeans.py` (Part C, K-means for K = 2 to 8)
+16. `python c2_segments.py` (Part C, segment profile, new-subscriber assignment, writes `outputs/segments.csv`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -425,6 +426,39 @@ and four segments are enough to name a Premium group and an At-Risk group plus t
 every extra centre can only bring points closer (with one centre per subscriber it would be zero), so inertia falls with every K and its minimum says nothing about the right K.
 K = 2 has the best silhouette here most likely because the subscribers form one broad cloud with no clear gaps, so every further split cuts through a dense region and lowers the score;
 but two segments are too coarse to guide different actions, so the best silhouette does not pick K either, and the choice needs the elbow, the silhouette and business interpretability together.
+
+### C2. Profile, name and assign (`c2_segments.py`)
+
+K = 4, fitted exactly as in C1. The churn label is used **only to describe** the segments afterwards, never to build them.
+**Cluster numbers (0 to 3) are only labels and have no order**: segment 0 is not "lower" or "worse" than segment 3, and the numbers can change on another machine,
+so the code names segments by their characteristics, not by their number.
+
+| Segment (cluster no.) | Subscribers | Mean tenure (months) | Mean weekly hours | Mean monthly recharge (INR) | Churn rate | Recommended action |
+|---|---|---|---|---|---|---|
+| **Premium** Heavy Viewers (2) | 480 | 34.2 | 33.6 | 942.3 | 11% | Protect and reward: early-renewal perks and a named contact; do not discount. |
+| Loyal Engaged Regulars (1) | 543 | 34.2 | 22.2 | 559.7 | 13% | Keep them engaged: personalised content and a gentle upgrade path. |
+| Low-Spend Light Viewers (0) | 593 | 23.6 | 7.1 | 301.3 | 22% | Low-cost nudges: viewing recommendations and value packs to raise usage. |
+| **At-Risk** Newcomers (3) | 784 | 6.3 | 14.9 | 513.5 | 33% | Act first: onboarding call and a retention offer in the first months. |
+
+Naming rule: **Premium** is the segment with the highest mean monthly recharge; **At-Risk** is the segment with the highest churn rate;
+of the other two, the one with more weekly viewing hours is "Loyal Engaged Regulars" and the other "Low-Spend Light Viewers".
+
+**New subscriber assigned by hand** (tenure 4 months, 15 hours per week, monthly recharge INR 520):
+
+1. Scale with the fitted scaler: (value - mean) / standard deviation gives (-1.206, -0.323, -0.143).
+2. Euclidean distance to every centroid (square root of the sum of squared differences):
+
+| Segment | Distance |
+|---|---|
+| At-Risk Newcomers (3) | **0.153** |
+| Low-Spend Light Viewers (0) | 1.708 |
+| Loyal Engaged Regulars (1) | 2.094 |
+| Premium Heavy Viewers (2) | 3.117 |
+
+3. The nearest centroid is the At-Risk segment (distance 0.153, the next nearest is 1.708), and `kmeans.predict` agrees.
+This makes sense: a subscriber with only 4 months of tenure looks like the newcomers who churn most.
+
+`outputs/segments.csv` has 2,400 rows with the columns `subscriber_id`, `segment_id`, `segment_name`.
 
 ## Part D
 
