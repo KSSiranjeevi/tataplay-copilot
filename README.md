@@ -8,7 +8,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 | Part | What it does | Status |
 |---|---|---|
 | A | Audit, clean, store (SQLite) and query the data | Done |
-| B | Predict which subscribers will cancel next month | In progress |
+| B | Predict which subscribers will cancel next month | Done |
 | C | Segment subscribers, predict spend, rank revenue at risk | To be completed |
 | D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
 
@@ -33,6 +33,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 11. `python b4_baselines.py` (Part B, baseline, simple models, depth sweep)
 12. `python b5_tuning.py` (Part B, cross-validated tuning; takes a few minutes; uses `tuning.py`)
 13. `python b6_threshold.py` (Part B, cost-based threshold, first and only use of the test set)
+14. `python b7_explain_persist.py` (Part B, explanations, writes `outputs/churn_model.joblib` and `outputs/test_scores.csv`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -356,6 +357,42 @@ but that gap is small next to the noise visible in the nearly flat validation co
 Logistic regression is easier to explain to the retention desk, because every feature has one signed coefficient, whereas the forest can only be described through feature importances;
 however, the forest sends fewer needless offers (67 against 102, precision 0.525 against 0.457), which is where the retention budget is spent, so I accept the extra complexity and explain it with importances in B7.
 On the test set the selected forest costs 44% of the no-action cost (limit 60%, INR 74,160), with recall 0.718 (minimum 0.55) and F1 0.607 (minimum 0.50), so all three bars are cleared with headroom.
+
+### B7. Explain, persist and score (`b7_explain_persist.py`)
+
+**(a) Explanations.** Feature names come from the pipeline's `get_feature_names_out()`. Importance says how much a feature matters, not in which direction;
+the direction comes from the logistic-regression coefficients (numeric features are standardised, so their sizes are comparable).
+
+| Random-forest feature (top five) | Importance | Business reading |
+|---|---|---|
+| support_calls_90d | 0.196 | Subscribers who keep phoning support are having problems; this is the strongest warning sign. |
+| recency_days | 0.091 | A long time since the last successful recharge means the subscriber is drifting away. |
+| tenure_months | 0.082 | Newer subscribers have not built a habit yet and leave more easily. |
+| n_success_6m | 0.079 | Fewer successful recharges in six months means less engagement. |
+| hd_hours_per_week | 0.067 | How much HD content a subscriber watches reflects how much value they get. |
+
+| Logistic-regression feature | Coefficient | Sign | Business reading |
+|---|---|---|---|
+| support_calls_90d | +1.07 | positive | More support calls, higher churn risk. |
+| tenure_months | -0.51 | negative | Longer-standing subscribers are less likely to leave. |
+| n_failed_6m | +0.21 | positive | Failed recharges (payment trouble) raise churn risk. |
+
+**(b) Persist.** The selected model (the random forest, chosen on validation cost) was saved with `joblib.dump` to `outputs/churn_model.joblib` (about 1.5 MB),
+reloaded with `joblib.load`, and the reloaded pipeline gave **identical** test probabilities and identical alert decisions (threshold 0.30) to the original.
+The file must be loaded with the same scikit-learn version that is pinned in `requirements.txt`.
+
+**(c) Scores.** `outputs/test_scores.csv` has one row per **test** subscriber (480 rows) with the columns `subscriber_id`, `churn_probability` and `churned`
+(`churned` is the true outcome from the data, kept next to the model's probability).
+
+**(d) No test rows were seen when fitting or choosing.** No imputer, scaler, encoder or threshold search saw test rows. Order in which the three sets were used:
+
+| Step | Set | Used for |
+|---|---|---|
+| 1 | Train (1,440) | Fit the preprocessor, the baselines and both tuned models, including the cross-validation inside the training rows (B3 to B5). |
+| 2 | Validation (480) | Probabilities, the cost curve, the cheapest threshold per model, and the choice of model (B6). |
+| 3 | Test (480) | Used once, after the thresholds and the model were fixed: one evaluation (B6) and the scores written in B7. |
+
+The two leakage columns (`closure_request_logged`, `next_cycle_recharge_inr`) are excluded from every model except the deliberate leakage experiment in B2.
 
 ## Part C
 
