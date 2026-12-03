@@ -10,7 +10,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 | A | Audit, clean, store (SQLite) and query the data | Done |
 | B | Predict which subscribers will cancel next month | Done |
 | C | Segment subscribers, predict spend, rank revenue at risk | Done |
-| D | Language-model tools: tickets, policy answers, retention briefs | To be completed |
+| D | Language-model tools: tickets, policy answers, retention briefs | In progress |
 
 Environment used: Windows 10, Python 3.12.7. Library versions are pinned in `requirements.txt`
 (pandas 3.1.1, numpy 2.4.6, scikit-learn 1.9.1, joblib 1.6.0, pydantic 2.14.4, langchain-core 1.8.4, chromadb 1.5.9).
@@ -38,6 +38,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 16. `python c2_segments.py` (Part C, segment profile, new-subscriber assignment, writes `outputs/segments.csv`)
 17. `python c3_regression.py` (Part C, collinearity, Ridge and Lasso, stability experiment)
 18. `python c4_revenue_at_risk.py` (Part C, revenue at risk, writes `outputs/retention_priority.csv`)
+19. `python d1_client_demo.py` (Part D, demonstrations of `llm_client.call_llm`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -554,7 +555,38 @@ so some Part B test subscribers' own next-cycle recharge values were seen by the
 
 ## Part D
 
-To be completed.
+Part D builds the language-model side of the Copilot around the supplied offline `mock_llm.py`.
+Everything runs offline: no key, no network and no cost.
+
+### D1. A reliable client for the chat API (`llm_client.py`, `d1_client_demo.py`)
+
+`call_llm(messages, temperature=0.0, max_tokens=300)` in `llm_client.py`:
+
+- builds the headers (`Authorization: Bearer ...` and `Content-Type: application/json`) and the payload (model `openai/gpt-4o-mini`, messages, temperature, max_tokens);
+- calls `mock_llm.post(mock_llm.URL, headers=..., json=...)` by default and returns the text only when the status code is **200**;
+- on **429** (rate limited) it retries at most **3 times**, waiting `BASE_DELAY x 2**n` seconds before retry number n (n = 0, 1, 2; `BASE_DELAY = 0.05`), and raises `LLMError` if it is still rate limited;
+- on **400, 401 and 404** it raises `LLMError` immediately, **without retrying** (retrying cannot fix a bad request, a missing key or a wrong address);
+- writes a warning to the log when `finish_reason` is `"length"` (the reply was cut off) and keeps the value in `llm_client.stats["last_finish_reason"]`;
+- has a docstring for every function; `llm_client.stats` counts posts, rate-limited responses and recovered ones.
+
+**Switching to a real endpoint (configuration only).** Set the environment variable `LLM_MODE=live`: the same `call_llm` then uses `requests.post`
+(timeout 30 s) against the endpoint in `LLM_URL` (by default the address the mock imitates) with the key read from the environment variable `LLM_API_KEY`.
+The code never contains a key. For example, in PowerShell: `$env:LLM_MODE = "live"; $env:LLM_API_KEY = "<your key>"`.
+No live call was made while preparing this project; I only checked the switch by pointing it at a stand-in for `requests.post`.
+
+**Demonstrations** (`python d1_client_demo.py`; `mock_llm.reset()` is called before each):
+
+| Demonstration | Result |
+|---|---|
+| (a) Request with no Authorization header | **401** "Missing or invalid Authorization header", raised after **1** post (not retried) |
+| (a) Request to a wrong URL | **404** "Not Found", raised after **1** post (not retried) |
+| (a) Request with no messages (extra) | **400**, raised after 1 post |
+| (b) `max_tokens=3` | reply `'I am'`, `finish_reason` = **"length"** |
+| (c) "What is my name?" on its own | `I do not know your name.` |
+| (c) Same question after sending "My name is Asha." and an assistant reply in the same messages list | `Your name is Asha.` |
+| (d) 30 simple calls after a reset | **3** rate-limited responses (the 9th, 18th and 27th post), all **recovered** by the retry; **33** calls to `post` in total |
+
+The model has no memory: every call is independent, so anything the model should remember must be sent again in the `messages` list.
 
 ## Limitations and Next Steps
 
