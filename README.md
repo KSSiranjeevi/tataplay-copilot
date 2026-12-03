@@ -39,6 +39,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 17. `python c3_regression.py` (Part C, collinearity, Ridge and Lasso, stability experiment)
 18. `python c4_revenue_at_risk.py` (Part C, revenue at risk, writes `outputs/retention_priority.csv`)
 19. `python d1_client_demo.py` (Part D, demonstrations of `llm_client.call_llm`)
+20. `python d2_classify.py` (Part D, ticket classification with three prompts, writes `outputs/ticket_classification.csv`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -587,6 +588,46 @@ No live call was made while preparing this project; I only checked the switch by
 | (d) 30 simple calls after a reset | **3** rate-limited responses (the 9th, 18th and 27th post), all **recovered** by the retry; **33** calls to `post` in total |
 
 The model has no memory: every call is independent, so anything the model should remember must be sent again in the `messages` list.
+
+### D2. Prompt design and few-shot classification (`d2_classify.py`)
+
+Chain: `ChatPromptTemplate.from_messages([("system", ...), ("human", "{ticket}")]) | classify | StrOutputParser()`, where `classify` is a plain Python function:
+it receives the prompt value, turns `prompt_value.to_messages()` into chat messages (message type `system`, `human`, `ai` becomes role `system`, `user`, `assistant`), calls `call_llm` and returns the text.
+The human message is exactly the ticket text. The four `...` tickets were dropped, so **146 readable tickets** were classified with each prompt, calling `mock_llm.reset()` before each run.
+
+| Prompt | System message |
+|---|---|
+| **Weak** | `TICKET CLASSIFIER. Classify the ticket.` |
+| **Strong zero-shot** | Marker `TICKET CLASSIFIER`, a role (customer-support agent for a satellite TV provider), the task (classify each ticket into exactly one category), exactly the four allowed labels (billing, signal, plan_change, cancellation), the instruction "Respond with only the label, in lower case, and nothing else", and the constraint "Do not create new labels". |
+| **Few-shot** | The strong prompt plus the 13 examples of `data/raw/few_shot_examples.csv`, each written as `Ticket: <text>` on one line and `Label: <label>` on the next (the format the mock reads). |
+
+| Prompt | Outputs that are one of the four valid labels | Correct against `true_category` | Accuracy | Rate limits recovered |
+|---|---|---|---|---|
+| Weak | **0 of 146** | 0 | 0.00% | 18 |
+| Strong zero-shot | **146 of 146** | **123** | **84.25%** | 18 |
+| Few-shot | **146 of 146** | **142** | **97.26%** | 18 |
+
+The weak prompt never returns a bare label: it answers in a sentence, for example `This looks like a cancellation ticket because the customer mentions cancel.`, so none of its outputs can be used as a category.
+`outputs/ticket_classification.csv` has the columns `ticket_id`, `true_category`, `zero_shot`, `few_shot` (146 rows).
+
+**The four tickets few-shot still gets wrong**
+
+| Ticket | Text | True | Few-shot said |
+|---|---|---|---|
+| T0041 | Subscriber ID TP01253. My last recharge went through fine, now I want to move to the Premium plan. | plan_change | billing |
+| T0094 | I want to cancel my subscription because the picture keeps freezing. | cancellation | signal |
+| T0110 | Subscriber ID TP00447. I do not want to cancel, but there is no signal since last night. | signal | cancellation |
+| T0136 | Subscriber ID TP02248. I do not want to cancel, but there is no signal since last night. Please help. | signal | cancellation |
+
+**What they have in common:** each ticket mentions **two intents** (a recharge and a plan change; a cancellation and a signal problem; a refusal to cancel and a signal problem),
+and the classifier picks the wrong one, including when the ticket says the customer does *not* want to cancel.
+**How I would fix them:** add a few mixed-intent examples to the prompt, including negated ones such as "I do not want to cancel, but there is no signal", labelled with the intent the customer wants handled,
+and add a rule such as "label the problem the customer asks us to solve, not things they say they do not want or have already resolved".
+If mixed tickets stay common, let the model return a primary and a secondary label, or send ambiguous tickets to a human.
+
+**Chain-of-thought prompting** (asking the model to reason step by step before it answers) is worth its extra tokens, cost and delay when the answer needs several reasoning steps,
+such as arithmetic, comparing conditions or combining facts, where a direct answer is often wrong.
+It is not needed here because classification is a single-step choice among four labels, and few-shot examples already lift accuracy from 84% to 97%, so extra reasoning text would add cost without fixing the real weakness (the mixed-intent tickets).
 
 ## Limitations and Next Steps
 
