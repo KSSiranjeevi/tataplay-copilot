@@ -40,6 +40,7 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 18. `python c4_revenue_at_risk.py` (Part C, revenue at risk, writes `outputs/retention_priority.csv`)
 19. `python d1_client_demo.py` (Part D, demonstrations of `llm_client.call_llm`)
 20. `python d2_classify.py` (Part D, ticket classification with three prompts, writes `outputs/ticket_classification.csv`)
+21. `python d3_extract.py` (Part D, validated extraction with retry, writes `outputs/ticket_extractions.jsonl`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -628,6 +629,50 @@ If mixed tickets stay common, let the model return a primary and a secondary lab
 **Chain-of-thought prompting** (asking the model to reason step by step before it answers) is worth its extra tokens, cost and delay when the answer needs several reasoning steps,
 such as arithmetic, comparing conditions or combining facts, where a direct answer is often wrong.
 It is not needed here because classification is a single-step choice among four labels, and few-shot examples already lift accuracy from 84% to 97%, so extra reasoning text would add cost without fixing the real weakness (the mixed-intent tickets).
+
+### D3. Validated structured extraction with retry and graceful failure (`d3_extract.py`)
+
+`TicketRecord` (Pydantic): `subscriber_id` (optional string), `category` (one of billing, signal, plan_change, cancellation, other),
+`urgency` (integer with `Field(ge=1, le=5)`) and `wants_refund` (boolean).
+
+**What Pydantic does with three hand-made inputs**
+
+| Input | What happens | Field and error type reported |
+|---|---|---|
+| `urgency="3"` (a string) | Converted to the integer `3` | none (accepted) |
+| `urgency=9` | `ValidationError` | field `urgency`, error type `less_than_equal` |
+| `category="refund"` | `ValidationError` | field `category`, error type `literal_error` |
+
+**The chain:** `prompt | extract | PydanticOutputParser(pydantic_object=TicketRecord)`.
+The system message starts with `TICKET EXTRACTOR` and contains `parser.get_format_instructions()`, inserted with the prompt's `partial` method;
+the human message is **exactly the ticket text** (no prefix, no suffix); `extract` is a plain function that calls `call_llm`.
+
+**Retry and graceful failure.** When the parser raises `OutputParserException`, the pipeline retries up to **2 times**: it appends the model's bad reply as an assistant message
+and a user message starting with `VALIDATION ERROR:` followed by the error text, so the model can correct itself.
+A ticket that still fails is **not** allowed to crash the run: it is recorded with status `manual_review` and the loop carries on.
+All **150 tickets** were processed in file order after `mock_llm.reset()`; `outputs/ticket_extractions.jsonl` has one line per ticket
+(`ticket_id`, `status`, `attempts`, and the record as a JSON object or `null`).
+
+| Outcome | Tickets |
+|---|---|
+| Valid on the first attempt | **118** |
+| Valid after one retry | **28** |
+| `manual_review` (still failing after the retries; the four `...` tickets, 3 attempts each) | **4** |
+
+**First-attempt failures: 32 in total**
+
+| Kind | Count | Detail |
+|---|---|---|
+| Reply is not valid JSON | 16 | 12 wrapped in chatty prose ("Sure! Here is the extracted record: ...") and 4 unreadable tickets (the model answers that it cannot extract anything) |
+| Valid JSON that breaks the schema | 16 | 6 with `urgency` 7 (outside 1 to 5) and 10 with a `category` outside the allowed list (for example "Billing Issue") |
+
+The pipeline recovered from **23 rate-limited responses** on the way. Among the 146 valid records, **31** have `wants_refund` true and **75** have a null `subscriber_id`
+(many tickets do not mention a subscriber ID, which is why `subscriber_id` is optional).
+The 28 retried tickets were all fixed by one retry, because the retry message tells the model exactly what was wrong.
+
+**What this pipeline would do with `manual_review` tickets in production:** they would not be acted on automatically.
+They would go to a human review queue together with the raw ticket text, the bad replies and the error messages, so that an agent reads them,
+and the share of `manual_review` tickets would be monitored: a sudden rise would signal a prompt, model or data problem.
 
 ## Limitations and Next Steps
 
