@@ -28,6 +28,7 @@ class LLMError(Exception):
     """Raised when the API answers with an error that retrying cannot fix (or retries ran out)."""
 
     def __init__(self, message, status_code=None):
+        """Keep the error text and the HTTP status code (for example 401, 404 or 429) that caused it."""
         super().__init__(message)
         self.status_code = status_code
 
