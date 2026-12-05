@@ -10,7 +10,7 @@ The data is made by `generate_data.py`; the language-model calls in Part D use t
 | A | Audit, clean, store (SQLite) and query the data | Done |
 | B | Predict which subscribers will cancel next month | Done |
 | C | Segment subscribers, predict spend, rank revenue at risk | Done |
-| D | Language-model tools: tickets, policy answers, retention briefs | In progress |
+| D | Language-model tools: tickets, policy answers, retention briefs | Done |
 
 Environment used: Windows 10, Python 3.12.7. Library versions are pinned in `requirements.txt`
 (pandas 3.1.1, numpy 2.4.6, scikit-learn 1.9.1, joblib 1.6.0, pydantic 2.14.4, langchain-core 1.8.4, chromadb 1.5.9).
@@ -41,6 +41,8 @@ Run these commands from the repository root. (Windows PowerShell shown; on macOS
 19. `python d1_client_demo.py` (Part D, demonstrations of `llm_client.call_llm`)
 20. `python d2_classify.py` (Part D, ticket classification with three prompts, writes `outputs/ticket_classification.csv`)
 21. `python d3_extract.py` (Part D, validated extraction with retry, writes `outputs/ticket_extractions.jsonl`)
+22. `python d4_rag_eval.py` (Part D, policy retrieval and grounded answers, writes `outputs/rag_eval.csv`; the first run downloads the small embedding model once)
+23. `python copilot.py` (Part D, the Retention Copilot, writes `outputs/retention_briefs.jsonl`)
 
 Commands for the rest of Part B and for Parts C and D will be added here as those parts are finished.
 
@@ -674,6 +676,157 @@ The 28 retried tickets were all fixed by one retry, because the retry message te
 They would go to a human review queue together with the raw ticket text, the bad replies and the error messages, so that an agent reads them,
 and the share of `manual_review` tickets would be monitored: a sudden rise would signal a prompt, model or data problem.
 
+### D4. Retrieval-augmented policy assistant (`rag.py`, `d4_rag_eval.py`)
+
+**(a) Chunking.** `chunk_text(text, size=400, overlap=60)`: chunks start at positions 0, 340, 680, ... (every `size - overlap` characters), each is `text[start:start+size]`,
+and a start position is used only while `start + overlap < len(text)`, so no chunk consists only of text already covered by the previous one.
+
+| Policy file | Chunks (400/60) |
+|---|---|
+| cancellation_policy.txt | 2 |
+| plan_change_policy.txt | 3 |
+| recharge_and_refund_policy.txt | 3 |
+| retention_offers_policy.txt | 3 |
+| technical_support_policy.txt | 2 |
+| **Total** | **13** |
+
+**(b) Embed and store.** `chromadb.Client()` (in memory), one collection with **cosine** distance (`configuration={"hnsw": {"space": "cosine"}}`; similarity is reported as 1 - distance),
+unique chunk ids (`<file>::<n>`) and metadata `{source, chunk}`. `retrieve(query, k=3)` returns source, similarity and text.
+**Embedding model used: Chroma's `ONNXMiniLM_L6_V2`**, which runs the same all-MiniLM-L6-v2 model without PyTorch.
+I did not use PyTorch (`SentenceTransformerEmbeddingFunction`) to keep the environment small on an old laptop (Intel Core i3-2370M); every reference number below was reproduced with the ONNX version.
+
+**(c) Retrieval on the 16 questions of `policy_eval.csv`** (12 answerable, 4 unanswerable; top-1 file and similarity):
+
+| # | Question (shortened) | Top-1 file | Similarity | Correct file? |
+|---|---|---|---|---|
+| 0 | Top-up deducted, recharge failed: refund time? | recharge_and_refund | 0.637 | yes |
+| 1 | Paid cash at a shop, money returned? | recharge_and_refund | 0.575 | yes |
+| 2 | Topped up the wrong customer ID | recharge_and_refund | 0.439 | yes |
+| 3 | Automatic payment does not go through | recharge_and_refund | 0.453 | yes |
+| 4 | Switch to a cheaper pack right away? | plan_change | 0.492 | yes |
+| 5 | How many extra channel packs at once? | plan_change | 0.407 | yes |
+| 6 | Cost of an HD-capable box on a Standard plan | plan_change | 0.617 | yes |
+| 7 | Discount for a long-term subscriber likely to leave | retention_offers | 0.612 | yes |
+| 8 | Two offers back to back? | retention_offers | 0.482 | yes |
+| 9 | Picture keeps breaking up and freezing | technical_support | 0.334 | yes |
+| 10 | Engineer visit for a Premium customer | technical_support | 0.540 | yes |
+| 11 | Fee for not returning the set top box | cancellation | 0.576 | yes |
+| 12 | Who won the cricket world cup final? (unanswerable) | recharge_and_refund | 0.069 | - |
+| 13 | Recipe for paneer butter masala (unanswerable) | plan_change | -0.047 | - |
+| 14 | Student discount? (unanswerable) | retention_offers | 0.295 | - |
+| 15 | International roaming on the mobile app? (unanswerable) | plan_change | 0.304 | - |
+
+| Result | Value |
+|---|---|
+| Answerable questions with the correct file in the top 3 | **12 of 12** |
+| Answerable questions with the correct file at top 1 | **12 of 12** |
+| Top-1 similarity, answerable questions | **0.334 to 0.637** (mean 0.514) |
+| Top-1 similarity, the 4 unanswerable questions | **0.069, -0.047, 0.295, 0.304** |
+| Keyword baseline (lower-case words minus `mock_llm.STOP`, most shared words, ties to the alphabetically first file), top-1 correct | **9 of 12** |
+
+**Why meaning-based search beats keyword matching.** The keyword baseline fails when a question is worded differently from the policy or shares only accidental words:
+"top-up money ... recharge did not go through" and "automatic payment does not go through" both lean on the word "through", which sits in the cancellation policy, and "switch to a cheaper pack" shares no word with the plan-change policy (which says "downgrade") but does share "pack" with another file.
+Embeddings compare meaning, so "cheaper pack" lands near "downgrade" and "money returned" near "refund", which is why all 12 answerable questions were routed correctly.
+
+**Closest unanswerable question.** "Is international roaming available on the mobile app?" (similarity 0.304, just 0.030 below the lowest answerable question) comes closest to being mistaken for an answerable one:
+it is a short customer question about the availability of a service feature, which looks like the plan and add-on questions, so it lands in `plan_change_policy.txt` even though no policy mentions roaming or an app.
+"Does the company offer a student discount?" (0.295) is nearly as close because the retention policy talks about discounts: the embedding captures the topic, not whether the answer exists.
+
+**(d) Calibrate and ground.** Threshold = midpoint of the lowest answerable top-1 similarity (0.334) and the highest unanswerable one (0.304) = **0.32**.
+**Honest margin:** the window between the two ranges is only 0.030 wide, so the threshold sits just 0.014 below the lowest answerable question (question 9, the freezing picture)
+and 0.016 above the highest unanswerable one (roaming). A different embedding build or a slightly different wording could move a borderline question across the line;
+no result flipped in my run, and the threshold was set on the same 16 questions that it is evaluated on, so it has not been tested on unseen questions.
+
+`answer(question)`: if the best similarity is below the threshold it returns exactly `I don't have enough information to answer that.` **without calling the model**;
+otherwise it sends a system message starting with `POLICY ASSISTANT` (answer using only the context, otherwise say you do not have enough information) and a user message
+`CONTEXT:`, the three chunks each preceded by `[<file name>]` and separated by blank lines, then `QUESTION:` and the question. It returns the answer and the sources.
+The ungrounded prompt is the system message `POLICY ASSISTANT. Answer the question.` with no threshold and no context. `outputs/rag_eval.csv` has the columns
+`question`, `expected_file`, `top1_source`, `top1_similarity`, `hit_at_3`, `grounded_answer`, `ungrounded_answer` (16 rows).
+
+| | Result |
+|---|---|
+| Grounded answers that contain the expected fact | **12 of 12** |
+| Unanswerable questions that received the fallback sentence | **4 of 4** |
+| Ungrounded prompt | The **same confident invented answer for all 16 questions**: "As of my last update, this is usually processed within 3 working days and the fee is typically INR 500." |
+
+The invented answer is wrong for the policy questions (for example the refund policy says 5 working days) and invents a fee even for questions that have nothing to do with fees,
+which is exactly the failure that grounding and the threshold prevent.
+
+**(e) Chunk size matters** (12 answerable questions):
+
+| Chunking | Chunks | Expected fact among the top-3 chunks | Grounded answers containing the fact |
+|---|---|---|---|
+| size 400, overlap 60 | 13 | 12 of 12 | 12 of 12 |
+| size 200, overlap 30 | 25 | 11 of 12 | 8 of 12 |
+
+Smaller chunks lost information because policy sentences are often longer than 200 characters, so a sentence and its number or condition get cut across two chunks and one half can be missing from the top 3.
+In addition, three 200-character chunks give the model only about 600 characters of context instead of about 1,200, so the answer is more likely to be a fragment without the key fact (8 of 12 instead of 12 of 12).
+
+### D5. The Retention Copilot (`copilot.py`)
+
+`build_brief(subscriber_id)` returns the facts, a validated brief and a status. Steps:
+
+1. **Facts with SQL.** `tenure_months` and the number of failed recharges in the 6-month window ending 2026-03-31 are read from `data/tataplay.db` with SQL
+   (`COALESCE(SUM(CASE ...), 0)`, so an empty sum counts as 0, as in Part B). The subscriber's row and recharge rows are also read, and the **same function as in Part B** (`build_features` in `features.py`)
+   builds the full feature row. The code asserts that the SQL count equals `n_failed_6m` from `features.py`. A missing `payment_mode` arrives from SQLite as `None` and is converted to `NaN` before scoring.
+2. **Probability and re-scoring.** `churn_probability` is read from `outputs/test_scores.csv`, the subscriber is re-scored with `outputs/churn_model.joblib`,
+   and the code asserts that the two agree to 4 decimals (`abs(difference) < 0.00005`); the assertion held for all 15 subscribers.
+3. **Risk band** from the probability: **High** if it is at least 0.40, **Medium** if at least 0.20, otherwise **Low**.
+4. **Segment** from `outputs/segments.csv`.
+5. **Retrieval:** the top-3 chunks (the D4 retriever) for the query `retention offer for a <band> risk subscriber with <tenure> months tenure and <failed> failed recharges`.
+6. **Brief:** a system message starting with `RETENTION BRIEF` and a user message with `FACTS:` (subscriber_id, risk_band, tenure_months, failed_recharges_6m, segment), a blank line, and `POLICY CONTEXT:` with the chunks each preceded by `[<file name>]`.
+   The reply is parsed with `PydanticOutputParser(RetentionBrief)` (`subscriber_id`, `risk_band` in High / Medium / Low, `recommended_action`, `policy_source`).
+   Own consistency checks reject a brief whose `subscriber_id` or `risk_band` differs from the facts sent or whose `policy_source` is not a real policy file.
+   A failure is retried up to 2 times with a `VALIDATION ERROR:` message, as in D3; a brief that still fails is returned as `manual_review` instead of crashing.
+
+**Retention rule (from `retention_offers_policy.txt`):** an offer is made only to High-risk subscribers. High with 3 or more failed recharges: auto-renew setup call and 7-day grace extension;
+otherwise High with 12 or more months of tenure: loyalty discount of 15 percent on the next three recharges; otherwise High: free add-on pack for 2 months. Medium and Low: no retention offer.
+
+**Run over the 15 subscribers of `outputs/retention_priority.csv`** (`outputs/retention_briefs.jsonl`, one line per subscriber):
+
+| Subscriber | Churn probability | Band | Tenure (months) | Failed recharges (6 months) | Recommended action |
+|---|---|---|---|---|---|
+| TP00798 | 0.8176 | High | 13 | 3 | Offer an auto-renew setup call and a 7 day grace extension. |
+| TP02346 | 0.7270 | High | 52 | 4 | Offer an auto-renew setup call and a 7 day grace extension. |
+| TP02228 | 0.5828 | High | 22 | 1 | Offer a loyalty discount of 15 percent on the next three recharges. |
+| TP00923 | 0.5319 | High | 46 | 1 | Offer a loyalty discount of 15 percent on the next three recharges. |
+| TP00986 | 0.7046 | High | 0 | 0 | Offer a free add-on pack for 2 months. |
+| TP00453 | 0.5758 | High | 6 | 1 | Offer a free add-on pack for 2 months. |
+| TP00061 | 0.6887 | High | 0 | 0 | Offer a free add-on pack for 2 months. |
+| TP01620 | 0.6533 | High | 5 | 1 | Offer a free add-on pack for 2 months. |
+| TP00188 | 0.6572 | High | 38 | 3 | Offer an auto-renew setup call and a 7 day grace extension. |
+| TP02317 | 0.4429 | High | 34 | 2 | Offer a loyalty discount of 15 percent on the next three recharges. |
+| TP01548 | 0.3662 | Medium | 34 | 2 | No retention offer applies; keep monitoring the account. |
+| TP01015 | 0.4021 | High | 16 | 2 | Offer a loyalty discount of 15 percent on the next three recharges. |
+| TP00834 | 0.6513 | High | 10 | 2 | Offer a free add-on pack for 2 months. |
+| TP00447 | 0.4435 | High | 1 | 0 | Offer a free add-on pack for 2 months. |
+| TP02113 | 0.7454 | High | 50 | 3 | Offer an auto-renew setup call and a 7 day grace extension. |
+
+| Result | Value |
+|---|---|
+| Valid and consistent briefs | **15 of 15** (none needed `manual_review`) |
+| Risk bands | **14 High, 1 Medium** |
+| Recommended actions | 4 setup call and grace extension, 4 loyalty discount, 6 free add-on pack, 1 no offer |
+| Briefs that follow the offer rule | **15 of 15** |
+| Briefs whose `policy_source` is `retention_offers_policy.txt` | **15 of 15** |
+| Rate-limited responses recovered | 1 |
+
+The reference design (13 High, 2 Medium) puts TP01015 just under the 0.40 line; with my saved model its probability is **0.4021**, so it is High, which changes the counts to 14 / 1.
+This shows how sensitive the band is to the cut-off and to the exact model build: a probability this close to the line could fall on either side.
+Every brief carries the policy file that states the rule, so each recommendation can be traced to a document.
+
 ## Limitations and Next Steps
 
-To be completed.
+**Limitations**
+
+1. **Synthetic data.** All data is generated by a script and is not real, so the scores and the reference numbers show that the method works, not how it would perform on real subscribers. The tickets and policies are fictional too.
+2. **One time window and one churn month.** Features are computed as of 2026-03-31 and the target is one month (April 2026). There is no seasonality, no repeated windows and no time-based validation, so stability over time is unknown.
+3. **A deterministic mock language model.** The classifier, extraction and brief results come from the scripted behaviour of `mock_llm.py` (for example, exactly 4 ticket errors and 12 chatty replies), not from a real model. A real model would fail in different ways, and the optional live mode was never tested against a real endpoint.
+4. **The priority list uses test-set subscribers whose outcome is already known.** 12 of the 15 listed subscribers really churned, which illustrates the method but is not a forward-looking evaluation. The Ridge spend model was also fitted on a split of its own, so some of these subscribers' next-cycle recharge values were seen when it was trained.
+5. **A thin retrieval margin.** The similarity of the weakest answerable question (0.334) and of the strongest unanswerable one (0.304) differ by only 0.030, the 0.32 threshold sits 0.014 and 0.016 from them, and it was tuned on the same 16 questions it is evaluated on, so a different embedding build or new questions could cross the line.
+6. **Small validation and test sets and a flat cost curve.** The validation and test sets have 480 subscribers (103 churners each). The cost curves are nearly flat near their minimum, and the model that cost less on validation (the random forest) cost more on the test set than logistic regression, so the choice between them is not statistically clear.
+7. **Fixed, uncalibrated cut-offs.** The risk bands (0.40 and 0.20), the INR 1,200 and INR 300 costs and the retention rules are given by the brief, and the forest's probabilities are not calibrated. TP01015, at 0.4021, shows how a tiny change in the model could move a subscriber to another band and another offer.
+8. **Embedding model.** The ONNX version of the embedding model was used instead of the PyTorch one; the brief says it is the same model, and every reference number was reproduced, but I did not compare the two.
+
+**Next steps.** Validate on a later time window; calibrate the probabilities and choose the risk cut-offs from cost; test the pipelines against a real hosted model through the live switch and keep the `manual_review` queue monitored;
+build a larger retrieval evaluation set (and try hybrid keyword plus embedding search) before trusting a similarity threshold; and fill the retention offers from a measured uplift instead of a fixed rule.
